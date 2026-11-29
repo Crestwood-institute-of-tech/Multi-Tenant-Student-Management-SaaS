@@ -233,7 +233,13 @@ provisioning success audit. Provisioning approval does not activate it: after
 setup, the owner requests activation and an independently authorized platform
 actor decides under the separately proposed lifecycle policy. Preserve
 current `draft` tenant-context resolution but expose no ordinary business
-APIs before activation.
+APIs before activation. The proposed request-state, reviewer/verifier
+separation, verification outcomes, owner-acceptance sequence, withdrawal and
+expiry behavior, conflict review, audit events, transaction boundary, and
+applicant visibility are defined in
+[`INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md`](../INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md).
+These details remain recommendations under this Proposed decision; they do
+not add reviewer privileges or workflow behavior to the current request API.
 **Reasoning.** This preserves the current status contract and separates
 provisioning from tenant activation.
 **Consequences.** This is a recommended workflow, not an accepted
@@ -246,12 +252,16 @@ revoked; after provisioning, abandonment follows ordinary lifecycle and
 succession rules rather than deletion. Record request, verifier, approver,
 owner acceptance, provisioning, failure, and activation as distinct outcomes;
 the successful Institution/Membership creation and its success audit are
-atomic. The project owner must still decide creator eligibility, accepted
+atomic. Request withdrawal, expiry, failure, and visibility must follow the
+proposed lifecycle contract; none is implemented beyond request submission
+and requester-owned reads. The project owner must still decide creator eligibility, accepted
 identity/institution/authority evidence and thresholds (including paths for
 informal or unregistered institutions), whether verified contact is required
 and how it is established, request and challenge lifetimes, evidence handling
 and retention, exception thresholds, which platform actors may verify or
-approve, separation of verifier and approver, and whether every activation
+approve, reviewer authorization and staffing, whether separation of verifier
+and approver is mandatory and what exceptions apply, withdrawal/resubmission
+and notification rules, conflict/slug resolution, and whether every activation
 requires platform approval. The selected owner representation is recorded
 under OWN-03; it is not implemented. Do not expose ordinary business APIs to
 a `draft` institution.
