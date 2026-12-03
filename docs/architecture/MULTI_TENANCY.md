@@ -279,6 +279,27 @@ Use a combination, but do not use Django `Group` as the tenant role:
   permission model only when real requirements need per-institution custom
   roles or delegated permissions.
 
+### Platform provisioning-review authorization
+
+Institution membership roles authorize only explicitly approved actions within
+their resolved institution. They do not establish platform identity or
+authority to review provisioning requests. The proposed provisioning-review
+capability is a separate, platform-only permission, checked server-side and
+default-deny for every action. Django `is_staff`, `is_superuser`, admin-site
+access, and institution membership do not grant it. A future platform role
+may group the permission only after explicit approval; no such role or
+permission currently exists.
+
+Request visibility, evidence access, verification, applicant correction
+requests, and final decisions require separately defined action boundaries.
+Reviewers must not gain general cross-tenant access to institution data.
+Applicant access remains scoped to the requester's own requests and the
+proposed owner's acceptance flow. Creator/owner exclusions, independent
+verification and approval, conflict exceptions, audit attribution, and
+decision-correction controls are Proposed under
+[PLAT-02](./decisions/TENANT_AND_AUTH_DECISIONS.md#plat-02--provisioning-review-authority-and-separation-of-duties--proposed);
+approve that decision before implementing reviewer APIs.
+
 ## Tenant resolution and request lifecycle
 
 PR5 implemented the first tenant-resolution boundary in the Django/DRF API.
@@ -410,6 +431,7 @@ application authorization.
 | Unverified tenant switching | Treat URL/header/session selection as a locator; recheck current institution and active membership on every request | Test switching to non-member, suspended/closed, removed membership, changed slug, conflicting context, and stale token/session state |
 | Error-response data leakage | Use uniform unavailable responses for unknown/non-member tenants; return generic client errors without stack traces, SQL, or foreign object details | Assert error status/body equivalence across unknown and unauthorized tenant IDs and verify logs do not expose secrets or unrelated records |
 | Background-job tenant context loss | Require explicit tenant and actor/system arguments; fail closed when absent; reload lifecycle and scope every task query | Test missing/mismatched tenant IDs, a queued task after membership/institution suspension, cross-tenant related IDs, and retries |
+| Unauthorized provisioning review or applicant-data access | Require explicit platform-only, action-specific authorization; deny membership roles, `is_staff`, and `is_superuser` as implicit grants; scope applicant/evidence access and preserve separate reviewer attribution | Verify unauthorized and conflicted actors cannot view or change requests, evidence access is scoped, verification and approval actors are distinct, and completed decisions cannot be silently edited |
 
 Tenant tests should use at least two institutions with distinct users and
 records, including a user who belongs to both. Verify that switching between
@@ -480,3 +502,6 @@ behavior before moving data or adopting PostgreSQL RLS.
    platform support/break-glass access.
 7. Confirm PostgreSQL-backed CI and tenant-isolation regression tests are
    required before tenant-scoped business APIs.
+8. Approve INS-01 and PLAT-02 before reviewer APIs, including the platform
+   permission model, action boundaries, separation of duties, conflicts,
+   applicant/evidence visibility, and audit/correction policy.
