@@ -23,12 +23,329 @@ The current code defines:
   context currently establishes ownership.
 
 There is no owner role, ownership field, owner service, institution creation or
-lifecycle API, audit-event store, or final-owner enforcement. Model-level
-validation alone is not protection against bulk updates or direct database
-writes. The selected owner-role direction requires a future schema migration;
-this architecture PR makes no application or schema changes.
+lifecycle API, audit-event store, or final-owner enforcement. The versioned
+API accepts, lists, and retrieves institution provisioning requests, but does
+not verify, approve, or provision them. Model-level validation alone is not
+protection against bulk updates or direct database writes. The selected
+owner-role direction requires a future schema migration.
 
-## 2. Ownership representation
+## 2. Institution provisioning and initial owner assignment
+
+### Current implementation boundary
+
+The current custom User has a unique email and Django's active-account flag;
+login rejects inactive accounts. There is no email-verification state,
+verification or approval workflow, platform-provisioning authority,
+owner-acceptance flow, or provisioning audit trail. A limited authenticated
+request API supports intake and requester-owned reads only; it performs no
+eligibility or verification checks and grants no permissions. The
+recommendations below require additional functionality and must not be
+interpreted as current checks or permissions. Do not provision institutions
+until the project owner approves creator eligibility, verification, approval
+authority, and audit requirements, and the required controls exist.
+
+The persistence foundation records a requested institution name and canonical
+slug, requesting account, proposed initial owner, pending status, and timestamps.
+Authenticated users can submit requests and read only their own request history
+and details; history uses 20-item page-number pagination. Request submission
+does not make eligibility decisions or create an Institution or Membership.
+It intentionally does not enforce request uniqueness or idempotency;
+duplicate-claim handling, request outcomes, and any terminal states remain
+product-policy dependencies.
+
+### Recommended workflow
+
+Treat these as separate, attributable milestones, not synonyms:
+
+1. **Request:** An authenticated, active account submits a provisioning
+   request. Authentication and active account status are the minimum technical
+   prerequisites; whether additional creator eligibility criteria apply is a
+   product-owner decision. The creator may nominate themself or another
+   person as proposed owner, but the request grants neither person membership
+   or tenant authority.
+2. **Verification:** A future, explicitly authorized verification function
+   determines whether the institution exists and whether the creator is
+   eligible to request it under the product-owner-approved policy. Identity,
+   institutional authority, acceptable evidence, alternative evidence,
+   exceptions, and who can attest to verification are not defined by this
+   architecture. The verifier records a decision and non-sensitive evidence
+   references, not an invented evidence checklist. A disputed or inconclusive
+   case remains pending or is rejected under the approved process; it does not
+   advance by default.
+3. **Initial-owner acceptance:** Identify one proposed owner by account and
+   obtain that person's explicit,
+   institution-specific acceptance of the `owner` role before provisioning.
+   Acceptance must be attributable to the proposed owner and distinct from
+   the creator's request, including when both are the same person. A future
+   single-use challenge should be bound to the institution/request and stored
+   only as a digest; its delivery channel, identity-proofing method, and
+   expiry are product/security decisions, not defined here. At assignment the
+   owner must have an active account to satisfy the final-owner invariant.
+   Do not assign a role supplied by the client.
+4. **Approval:** A platform approval function, if approved by the project
+   owner, reviews the completed verification, proposed-owner acceptance, and
+   conflicts, then records an explicit provisioning decision. Recommend that
+   the approver be a separately authorized actor who is not the creator or
+   proposed owner. Whether verification and approval require different
+   people, whether exceptions need additional review, and which platform
+   actors may perform either function require explicit product-owner
+   decisions. No platform role, staff permission, support interface, or
+   approval capability currently exists. Do not infer this authority from
+   institution membership, Django `is_staff`, or `is_superuser`.
+5. **Provisioning:** Only after successful verification, owner acceptance,
+   and approval, create the Institution with status `draft` and its initial
+   active owner Membership in one transaction. Derive the owner from the
+   accepted request; reject client-selected roles. In that transaction,
+   revalidate the approval, request-bound acceptance, and proposed owner's
+   active-account status. If a precondition no longer holds, do not create
+   either row; record an attributed transition back to review, which may
+   request applicant action. Insert the successful provisioning and
+   initial-assignment audit events and mark the request provisioned in the
+   same transaction. If any write, including audit
+   insertion, fails, roll back the Institution, Membership, and success
+   events. Record a failure separately only after rollback succeeds; never
+   represent a failed transaction as successful or leave a non-closed
+   institution without its initial available owner.
+6. **Activation:** Provisioning approval does not activate the institution.
+   After required setup is complete, the active owner separately requests
+   activation and an independent platform approver approves it under the
+   lifecycle rules in section 5. Keep the existing status vocabulary:
+   verification/request states belong to the separate provisioning workflow,
+   not a new Institution status. A `draft` context remains governed by the
+   existing resolver but does not authorize business APIs.
+
+### Proposed request state and transition contract
+
+The following is a workflow recommendation for a future implementation, not an
+accepted product decision or a description of the current model. The current
+`InstitutionProvisioningRequest.Status` contains only `pending`; no review
+state machine, verifier, approver, or owner-acceptance mechanism exists.
+Workflow states belong to the request, never to `Institution.status`.
+
+| Proposed request state | Meaning |
+|---|---|
+| `submitted` | Request was recorded and awaits authorized review. |
+| `in_review` | An authorized reviewer is evaluating the request, evidence, and conflicts. |
+| `awaiting_applicant` | The requester must provide information or correct request details. |
+| `awaiting_owner_acceptance` | After successful initial verification, the proposed owner must explicitly accept this request's initial-owner assignment. |
+| `ready_for_decision` | Review findings are complete, required conflicts are dispositioned, and the request awaits a distinct final decision. A positive decision additionally requires successful verification and owner acceptance. |
+| `approved` | Provisioning was approved; the institution and membership do not yet exist. |
+| `provisioned` | The approved request, draft institution, active owner membership, and success audit committed atomically; terminal success. |
+| `rejected` | An authorized final decision-maker recorded a reasoned negative decision; terminal. |
+| `withdrawn` | The requester withdrew the request before provisioning; terminal. |
+| `expired` | An approved policy deadline elapsed while action was required; terminal. |
+
+Proposed permitted transitions:
+
+| From | To | Condition and actor |
+|---|---|---|
+| `submitted` | `in_review` | An explicitly authorized reviewer accepts the case for review. |
+| `in_review` | `awaiting_applicant` | Reviewer records the information needed and a response deadline set under approved policy. |
+| `in_review` | `awaiting_owner_acceptance` | Successful initial verification is recorded; reviewer initiates request-bound owner acceptance. No tenant authority is granted. |
+| `in_review` | `ready_for_decision` | Review findings and conflicts are resolved or dispositioned. Approval is possible only if verification and owner-acceptance gates succeeded. |
+| `awaiting_applicant` | `in_review` | Requester responds or supplies permitted corrections; reviewer rechecks the case. |
+| `awaiting_owner_acceptance` | `in_review` | Proposed owner accepts; reviewer records the outcome and rechecks the case. |
+| `awaiting_owner_acceptance` | `awaiting_applicant` | Proposed owner declines and the requester may nominate a replacement, subject to approved policy. |
+| `awaiting_owner_acceptance` | `ready_for_decision` | Proposed owner declines and review is complete for a negative decision; approval is not permitted. |
+| `ready_for_decision` | `approved` | A separately authorized final approver records an affirmative decision after all positive gates succeed. |
+| `ready_for_decision` | `in_review` | Approver identifies a missing check or new conflict and records why review must resume. |
+| `ready_for_decision` | `rejected` | Authorized final approver records a reasoned negative decision. |
+| `approved` | `provisioned` | One transaction creates the draft institution and active owner membership, records the provisioned state, and writes success audit events. |
+| `approved` | `in_review` | Before provisioning, an authorized approver records new evidence, a conflict, an inactive proposed owner, or invalidated acceptance; preserve the prior approval event. |
+
+In addition, the requester may move any unprovisioned, nonterminal request to
+`withdrawn`. An approved deadline may move a request awaiting applicant or
+owner action to `expired`; apply expiry only after its deadline and notification
+rules are approved. An authorized final decision-maker may reject a request
+once review findings are complete and records a reason. `rejected`, `withdrawn`,
+and `expired` requests do not reopen: a later attempt gets a new request ID
+and repeats review, with a privacy-safe link to prior requests only if
+retention and resubmission policy permit it. `provisioned` is terminal success,
+not an invitation to submit a second request for the same institution;
+subsequent changes follow institution lifecycle and owner-succession rules.
+Provisioning is the point of no return for request withdrawal.
+
+Verification outcome, owner acceptance, conflict findings, and approval
+attribution are durable decision facts and audit events, not substitutes for
+the request state. Recommend requesting owner acceptance only after successful
+initial verification, to avoid involving a proposed owner in an unverified
+claim. A `verified` result permits the reviewer to request owner acceptance.
+An `inconclusive` result remains in review or moves to `awaiting_applicant` if
+specific information is needed; it cannot support approval. A `not_verified`
+result proceeds to a negative final decision without requesting acceptance.
+`ready_for_decision` requires a documented resolution or disposition of every
+flagged conflict; affirmative approval also requires successful verification
+and owner acceptance. Approval is not activation: an
+`approved` request has no Institution or Membership until provisioning
+commits, and a provisioned Institution remains `draft`.
+
+### Proposed review, evidence, and separation of duties
+
+Create no implicit platform authority from membership, `is_staff`, or
+`is_superuser`. Recommend a future, narrowly scoped provisioning-review
+capability with explicit server-side authorization, least privilege,
+revalidation on every operation, and audited access to evidence. Who may grant
+that capability, whether reviewers are employees or contracted operators, and
+how emergency access is governed require project-owner decisions. Reviewers
+should assess the approved identity, representative-authority, and institution
+verification criteria; document conflicts; request additional information;
+record verification outcomes; and prepare a review recommendation. They do
+not create tenants or assign roles by editing request data.
+
+Recommend that neither requester nor proposed owner can verify or finally
+approve their own request. Further recommend that the final approver be a
+different person from the verifier, with the approver independently checking
+the evidence references, verification result, owner acceptance, conflict
+disposition, and policy exceptions. This two-person rule is a proposed
+separation-of-duties control, not an implemented role or approved staffing
+policy. Define any narrowly scoped exception, escalation, or emergency path
+before implementation; never infer it from existing staff or administrator
+status.
+
+Verification outcomes should distinguish `verified`, `not_verified`, and
+`inconclusive` (more information or review is required). Record which
+approved criteria were evaluated, findings, verifier, time, and non-sensitive
+evidence references. Do not prescribe evidence types, providers, thresholds,
+or mandatory verified-email status here. Store source documents, if approved,
+in a separately access-controlled evidence store; audit records should hold
+references and decision metadata, not copies of documents, raw tokens, or
+unnecessary personal data. Evidence access, challenge protections, retention,
+deletion, and exception rules remain policy dependencies.
+
+The proposed owner must affirmatively accept the specific request and proposed
+`owner` role before final approval. Acceptance is distinct from the requester
+submitting the request, including when both identities are the same. Bind any
+future challenge to the request and intended owner, consume it once, and store
+only a digest. A challenge or acceptance does not create membership or access.
+Changing the proposed owner invalidates the previous acceptance and requires
+fresh acceptance and review. Recommend seeking acceptance only after successful
+initial verification. The current request API has no applicant-response or
+owner-acceptance endpoint; those are future implementation dependencies. Do
+not assume verified email is required; the
+identity-assurance method, channel, expiry, and eligible owner requirements
+must be approved.
+
+### Applicant visibility and notifications
+
+Recommend that an authenticated requester can see their request state,
+submission timestamps, applicant actions needed, response deadlines when
+defined, and the final decision with a concise, non-sensitive reason. The
+proposed owner should receive only the information needed to identify and
+accept or decline the request. Neither party should see reviewer-only notes,
+raw evidence, internal security signals, or another institution's existence,
+identity, or request details. A slug/name conflict should be explained without
+confirming a competing tenant.
+
+Notify the requester when the state changes or applicant action is required;
+notify the proposed owner when acceptance is requested and of its approved
+deadline. Recommend authenticated in-product status as the reliable source of
+truth and notifications as advisory. Channel, delivery retries, templates,
+contact verification, notification preferences, and the point at which
+disclosure by email is safe all require policy. Do not assume email is
+verified, and do not treat notification delivery, opening, or failure as
+consent, acceptance, approval, or a state transition.
+
+### Failed, abandoned, duplicate, and conflicting requests
+
+- Recommend idempotent submission: the same requester and idempotency key with
+  the same payload returns the same request; key reuse with a different
+  payload is rejected. Key scope, storage, and retention need approval.
+  Submission retries must never create an Institution. Rate limits and abuse
+  monitoring require a defined operational owner and deployment controls.
+- Record a proposed, plausible duplicate or competing claim for independent
+  review. Matching signals may include identifiers approved by policy, but a
+  name or slug match alone cannot establish identity or trigger rejection,
+  merge, owner reassignment, reservation, or applicant disclosure. Review
+  conflicts using approved evidence and authority; never reveal another
+  institution's private details. Slug collisions must not create a second
+  institution; define a safe response and alternative-slug workflow before
+  implementation.
+- Request and owner-challenge expiry are separate events. Expiry applies only
+  at a defined, approved deadline while an action is outstanding; notify
+  affected participants under the approved schedule. No duration, grace
+  period, resubmission limit, or evidence-retention period is set here.
+  Revoke outstanding challenges on decline, replacement, withdrawal, expiry,
+  or rejection, and never retain raw challenge tokens.
+- Approval is a recorded decision, not a partially completed tenant. If
+  institution, membership, request-state, or success-audit writes fail,
+  rollback the entire provisioning transaction. The request remains approved
+  and has no institution or membership; record a failed-attempt event only
+  after rollback succeeds, in a separate transaction, and never record it as
+  a successful provisioning event. Retry only through an authorized,
+  idempotent operation. If new evidence or a conflict invalidates approval,
+  return the request to review with an attributed reason rather than
+  provisioning automatically.
+- A requester may withdraw an unprovisioned request. Withdrawal is a terminal
+  request outcome, not a cancellation of a created institution. After
+  provisioning, abandonment follows institution lifecycle and owner
+  succession rules; it does not delete the institution or waive the
+  available-owner invariant.
+
+### Existing institution owner assignment
+
+Before enabling owner-dependent workflows, perform a reviewed, institution-
+by-institution assignment; never infer an owner by promoting all or any
+`institution_admin` memberships. Recommended migration sequence:
+
+1. Inventory every institution and its status, current memberships, account
+   availability, duplicate/conflicting identity claims, and pending legal or
+   operational holds. Closed institutions are exempt from the non-closed
+   invariant but must receive an owner through the recovery process before
+   reopening.
+2. Collect an explicit proposed owner for each `draft`, `active`, and
+   `suspended` institution. Verify identity and eligibility using the
+   product-owner-approved process; obtain the person's explicit acceptance
+   and required independent approval. The person must have an active account
+   at assignment to satisfy the available-owner invariant. Do not define an
+   unapproved evidence or email-verification requirement in the migration.
+3. Produce a reviewed assignment manifest mapping institution ID to accepted
+   owner user ID, evidence reference, verifier, approver, and decision. Use
+   two-person review for ambiguous or contested assignments. Resolve
+   conflicts before applying changes; do not choose the most privileged or
+   most senior-looking current member by default.
+4. After the owner-role schema migration, apply each institution's assignment
+   in an atomic, idempotent transaction under the approved lock protocol.
+   Promote an existing membership only with explicit approval and record its
+   previous/new role; because membership has one role, the former role is
+   replaced, not retained implicitly. If the person has no membership, create
+   the active owner membership in the same transaction. Preserve suspended
+   or removed membership history; reactivate only through an explicitly
+   approved assignment.
+5. While backfill is incomplete, keep owner-dependent APIs and writes disabled
+   and prevent uncoordinated owner-affecting changes, using a defined
+   maintenance/write-freeze window for the backfill. Validate that every
+   non-closed institution has at least one available owner before enabling
+   the invariant guard or owner workflows. If any institution is unresolved,
+   do not declare the invariant established or enable workflows that rely on
+   it; resolve it through the recovery path first.
+
+Each assignment must have an auditable actor, independent approver, target,
+institution, prior/new membership state, evidence reference, reason, and
+outcome. The current model has no `owner` value or audit record; this is a
+future migration and controlled backfill, not a description of existing data.
+
+### Outstanding provisioning decisions and recommendations
+
+The following are recommendations, not accepted decisions. Product-owner
+approval is required before implementation.
+
+| Decision | Alternatives and trade-offs | Recommendation | Product-owner input still required |
+|---|---|---|---|
+| Creator eligibility | Any authenticated account is simplest but increases abuse and low-quality requests; eligibility limited to a narrower verified representative pool may reduce abuse but excludes some legitimate institutions and requires policy/support. | Require an authenticated active account to submit; decide any additional eligibility before launch. The request itself grants no membership or tenant access. | Which persons/entities may request; whether email/account verification is required and how it is established. |
+| Institution and representative verification | Self-attestation is low-friction but weak against impersonation; human verification can assess context but costs time and consistency; automated/third-party checks may scale but add coverage, accuracy, privacy, and vendor risks. | Require an explicit verification decision before provisioning, but do not prescribe evidence types, providers, thresholds, or exceptions in architecture. | Acceptable evidence sources, required identity/authority checks, alternate paths, exception handling, verifier qualifications, and evidence access/retention. |
+| Initial owner selection and acceptance | Automatically assigning the creator is simple but assumes authority and consent; nominating a separate owner adds a step but makes the accountable party explicit. | Require a named, eligible active-account owner and their affirmative institution-specific acceptance, distinct from request submission. Never infer ownership from `institution_admin`; retain one membership role. | Owner eligibility and identity-assurance method; acceptance channel and expiry; whether one or multiple initial owners are required. The final-owner invariant requires at least one available owner, not a two-owner minimum. |
+| Platform review and separation of duties | A single reviewer is simpler but concentrates evidence review and approval; distinct verifier and approver improve independent review but require staffing and can add delay. | Recommend a narrowly scoped, explicitly authorized reviewer capability; neither requester nor proposed owner may verify or finally approve, and the final approver should differ from the verifier. These are Proposed controls, not existing roles or privileges. | Who may grant review capability; eligible reviewer population; whether the two-person rule is mandatory, exception handling, escalation, emergency access, and operational staffing. |
+| Request states, withdrawal, and expiry | A small status set is simpler but can hide required work; explicit workflow states improve attribution but add transitions and operational controls. | Use the Proposed state and transition contract above; requester withdrawal is terminal before provisioning, and expiry applies only to defined outstanding actions after notice. Terminal resubmission creates a new request and repeats review. | Acceptable states, decision/review SLAs, information-response and owner-challenge deadlines, notice/grace periods, approval-to-provisioning lifetime, resubmission eligibility/limits, and whether an expired request can ever be re-opened. |
+| Verification evidence and outcomes | Self-attestation minimizes collection but is weak; collected evidence can improve decisions but introduces privacy, security, access, and retention risks. | Record distinct verified, not-verified, or inconclusive findings and non-sensitive evidence references; collect only evidence approved for a defined criterion. Do not prescribe sources, require verified email, or retain documents by default. | Evidence rubric, accepted sources, alternate paths, thresholds, exceptions, secure evidence store/access, retention/deletion, and verifier qualifications. |
+| Initial owner acceptance | Treating submission as consent is simple but assigns authority without the proposed owner's assent; request-bound acceptance makes consent attributable but needs identity assurance and challenge controls. | Require explicit request-specific acceptance after successful initial verification and before final approval; owner change invalidates prior acceptance. Recheck that the accepted owner account is active at provisioning. Acceptance grants no membership or tenant access. | Owner eligibility, identity assurance, delivery channel, challenge security/expiry, decline and replacement behavior, whether multiple initial owners are allowed, and handling if the accepted account becomes inactive before provisioning. |
+| Duplicate and conflicting claims | Automatic matching or rejection is fast but risks false matches, tenant enumeration, and wrongful denial; independent review is safer but needs capacity and a conflict protocol. | Treat matches as review signals, not proof; do not merge, reserve, reject solely on a name/slug match, or disclose another tenant. | Matching signals, conflict authority, slug collision/alternative path, resubmission policy, applicant explanation, and privacy-safe escalation. |
+| Applicant visibility and notifications | Detailed review disclosure aids applicants but may expose evidence or another institution; minimal updates protect privacy but can frustrate applicants. | Show the requester's state, required action, final decision and a safe reason; notify the proposed owner only to obtain acceptance. In-product status is the source of truth; delivery does not change state. | Notification channels, contact verification, delivery retries, templates, preferences, actionable deadlines, reason detail, and disclosure rules. |
+| Provisioning timing and failure | Creating a tenant at request time simplifies setup but leaves abandoned/unverified records; a request-only record until approval avoids partial tenants but needs a request workflow. | Keep requests separate; after all approved gates pass, create `draft` Institution, active owner Membership, success audit, and `provisioned` request state atomically. On failure, roll back all four effects and preserve the approved request for an authorized retry. | State contract approval, idempotency key scope/retention, retry authority, failure/conflict categories, rate limits, and audit/notification behavior. |
+| Activation | Activating during provisioning shortens time-to-use but conflates checks and may expose a tenant prematurely; separate activation makes readiness auditable but adds a step. | Keep approval/provisioning distinct from activation; preserve `draft` status and current tenant resolver behavior, then use the separately proposed activation approval in INS-01/02. | Setup/readiness criteria and whether all activations need independent platform approval. |
+| Existing-institution assignment | Bulk-promoting administrators is easy but invents consent/authority and can transfer control incorrectly; individual review is slower but attributable and contestable. | Assign each institution explicitly using a reviewed manifest, owner acceptance, an approved verification/approval process, and atomic writes. Freeze owner-dependent writes during backfill; never auto-promote any administrator. | Per-institution owner choices, evidence/eligibility exceptions, review authority, treatment of closed or contested institutions, and acceptable migration window. |
+| Audit and evidence handling | Retaining extensive source documents improves later review but increases privacy/security exposure; retaining only decision metadata reduces exposure but may limit re-review. | Append attributed request, verification, information request/response, owner acceptance/decline, conflict, approval/rejection, withdrawal/expiry, provisioning attempt/success/failure, and activation events. Keep successful state and audit writes atomic; never log raw challenges or unnecessary evidence. | Required fields, evidence store/access, retention/deletion, failed-attempt logging, audit readers, and any external integrity controls. |
+
+## 3. Ownership representation
 
 ### Selected direction
 
@@ -110,11 +427,13 @@ or platform support access.
     approval, leave it closed. Do not silently elevate an administrator.
     No recovery role or workflow exists today.
 
-## 3. Final active-owner invariant
+## 4. Final active-owner invariant
 
 ### Recommended invariant
 
-At every committed database state, each institution whose status is `draft`,
+After the owner-role migration and before owner-dependent workflows are
+enabled, establish this target invariant: at every committed database state,
+each institution whose status is `draft`,
 `active`, or `suspended` must have at least one Membership for that institution
 with `role = owner`, `status = active`, and an associated User with
 `is_active = true`. These are the only qualifying values; an
@@ -235,7 +554,7 @@ validated for every supported and alternate write path.
   requires them; a failed transaction must not create a success-shaped event.
 - Avoid logging credentials, session secrets, or unnecessary student data.
 
-## 4. Institution lifecycle
+## 5. Institution lifecycle
 
 ### Existing values and compatibility
 
@@ -299,10 +618,12 @@ through ordinary product workflows.
   evidence-based platform recovery process may reopen it, staged through
   `suspended`; an existing owner cannot bypass the platform approval.
 
-## 5. Required audit events
+## 6. Required audit events
 
-The future audit store should be append-only and institution-scoped. Each event
-must include a stable event ID, UTC timestamp, institution ID, actor identity
+The future audit store should be append-only. Pre-provisioning events are
+request-scoped and linked to institution-scoped events at creation; each event
+must include a stable event ID, UTC timestamp, institution ID when one exists,
+actor identity
 (user or explicitly identified system/platform actor), action, target
 membership/user where applicable, previous and resulting role/status,
 reason/purpose, outcome, and request/correlation ID. Record the initiator,
@@ -315,14 +636,21 @@ session tokens, invitation secrets, or unnecessary student payloads.
 
 | Event | Required detail |
 |---|---|
-| Initial owner assignment | Creator/provisioning actor, initial owner, institution, creation status, verification basis, and transaction outcome |
+| Provisioning request and state transition | Immutable request ID, requester, submitted identifiers, prior/new state, actor, timestamp, reason, idempotency outcome, and correlation ID; request-scoped until an Institution exists |
+| Applicant information request/response | Reviewer, requested fields/reason, response actor, timestamps, and outcome; do not copy unnecessary evidence into the audit record |
+| Institution verification | Verifier, policy/criteria version, non-sensitive evidence references, identity and representative-authority findings, conflict references, outcome (`verified`, `not_verified`, or `inconclusive`), reason, and timestamp |
+| Provisioning approval/rejection or return to review | Final approver, distinct verifier/requester/proposed owner where required, verification and acceptance references, conflicts/exceptions reviewed, prior/new state, decision, reason, and timestamp |
+| Initial owner acceptance or decline | Authenticated target owner, request ID, accepted role, challenge outcome, timestamp, and resulting state; never the raw token |
+| Duplicate/conflicting claim | Request ID, reviewer, non-sensitive conflict category/reference, disposition, reason, timestamp, and outcome without exposing another institution |
+| Request withdrawal or expiry | Requester or system actor, request ID, prior/new state, reason/deadline and notice references, timestamp; never disclose another institution |
+| Institution provisioning attempt/success/failure | Request, creator/provisioning actor, verifier, approver, initial owner, institution if committed, evidence/acceptance references, reason/category, timestamp, and transaction outcome; success is atomic with Institution, Membership, and request state |
 | Owner addition | Initiator, approving owner/platform actor, target identity, prior/new membership state, reason, and acceptance |
 | Ownership transfer | Outgoing and incoming owner IDs, initiator, approver(s), both membership changes, reason, and atomic outcome |
 | Owner relinquishment/removal | Actor, affected owner, successor owner(s), resulting membership role/status, reason, and invariant check outcome |
 | Owner suspension/reinstatement | Actor, affected owner, reason/evidence, approver, prior/new status, and resulting available-owner count |
 | Global account deactivation | Account actor/approver, target user, every affected institution, owner-state validation, reason, and atomic outcome |
 | Ownership succession/recovery | Requester, unavailable owner(s), evidence, independent approver, successor identity, scope/expiry if platform-assisted, and review outcome |
-| Institution activation | Initiator, verifier/approver, verification references, old/new status, owner at activation, and outcome |
+| Institution activation | Owner initiator, independent approver, setup/verification references, old/new status, owner at activation, and outcome |
 | Institution suspension | Initiator/executor, reason/evidence, scope, approver or emergency-review deadline, old/new status, and outcome |
 | Institution reinstatement | Requester, remediation summary/reference, approver, old/new status, and outcome |
 | Institution closure | Initiator, approver(s), reason, retention/legal/export checks, active owner at closure, old/new status, and outcome |
@@ -330,9 +658,13 @@ session tokens, invitation secrets, or unnecessary student payloads.
 
 Successful state changes and their success audit records commit in the same
 database transaction; failure to insert the event rolls back the state change.
-After a rejected transaction, any separately recorded security event must be
-explicitly marked as a failed attempt and must never represent a committed
-change. Ordinary application database roles may insert/read audit events as
+In particular, Institution creation, initial active owner Membership,
+`provisioned` request state, and their success audit events form one atomic
+transaction. Approval is recorded separately before this transaction; a
+provisioning failure leaves the approved request and creates no partial tenant.
+After a rejected transaction has rolled back, any separately recorded
+operational/security event must be explicitly marked as a failed attempt and
+must never represent a committed change. Ordinary application database roles may insert/read audit events as
 authorized but must not update/delete them. Use database privileges and an
 immutable-write guard, separate table ownership from the application role, and
 restrict privileged maintenance. A database owner/superuser can bypass these
@@ -340,7 +672,7 @@ controls, so privileged access must be tightly limited and independently
 reviewed. Audit reader/export authorization, retention, external tamper
 evidence, and emergency access require separate policy decisions.
 
-## 6. PostgreSQL concurrency test strategy
+## 7. PostgreSQL concurrency test strategy
 
 Use PostgreSQL-backed transactional tests in the existing CI job. SQLite tests
 may check service validation and response mapping but do not prove row-lock,
@@ -413,7 +745,7 @@ Repeat concurrency cases enough to detect interleavings while keeping
 deterministic barriers and diagnostics. Tests must assert database state and
 audit rows, not merely HTTP status.
 
-## 7. Database enforcement boundary (OWN-04 — Proposed)
+## 8. Database enforcement boundary (OWN-04 — Proposed)
 
 Recommended target: require both service-level transactional authorization and
 audit, and a PostgreSQL-specific deferred invariant guard. Neither exists in
@@ -440,7 +772,7 @@ consistency. No enforcement guarantee may be claimed until concurrent tests
 prove the complete set of permitted paths, including bulk statements and
 failures.
 
-## 8. Recommendations and remaining approval
+## 9. Recommendations and remaining approval
 
 The recommendations in OWN-01 through OWN-04 and INS-01/02 are individually
 specified in the decision register; none is marked Accepted. The implementation
