@@ -192,15 +192,15 @@ verification criteria; document conflicts; request additional information;
 record verification outcomes; and prepare a review recommendation. They do
 not create tenants or assign roles by editing request data.
 
-Recommend that neither requester nor proposed owner can verify or finally
-approve their own request. Further recommend that the final approver be a
-different person from the verifier, with the approver independently checking
-the evidence references, verification result, owner acceptance, conflict
-disposition, and policy exceptions. This two-person rule is a proposed
-separation-of-duties control, not an implemented role or approved staffing
-policy. Define any narrowly scoped exception, escalation, or emergency path
-before implementation; never infer it from existing staff or administrator
-status.
+Recommend that neither requester nor proposed owner can act as reviewer,
+verifier, or final approver for their own request. Further recommend that the
+final approver be a different person from the verifier, with the approver
+independently checking the evidence references, verification result, owner
+acceptance, conflict disposition, and policy exceptions. This two-person rule
+is a proposed separation-of-duties control, not an implemented role or
+approved staffing policy. Define any narrowly scoped exception, escalation,
+or emergency path before implementation; never infer it from existing staff
+or administrator status.
 
 Verification outcomes should distinguish `verified`, `not_verified`, and
 `inconclusive` (more information or review is required). Record which
@@ -224,6 +224,59 @@ owner-acceptance endpoint; those are future implementation dependencies. Do
 not assume verified email is required; the
 identity-assurance method, channel, expiry, and eligible owner requirements
 must be approved.
+
+### Proposed authorization boundary and reviewer capabilities
+
+The proposed reviewer identity is an authenticated platform actor with an
+explicit provisioning-review permission, separate from every institution
+membership role. Prefer a narrowly scoped permission for request-review
+actions; a future platform role may group that permission for administration,
+but role assignment must not itself broaden its scope. The permission,
+assignment authority, eligible reviewer population, and grant/revocation
+workflow do not exist. Revalidate authorization against current server-side
+policy on each request. Deny by default, including when a permission or
+decision record is missing, ambiguous, stale, or cannot be checked.
+Institution administrators and owners are not platform reviewers by virtue of
+membership. Django `is_staff`, `is_superuser`, and model/admin access do not
+grant provisioning-review authority.
+
+The following action boundaries are recommendations under Proposed decision
+`PLAT-02`, not current API capabilities:
+
+| Action | Proposed authority and boundary |
+|---|---|
+| View submitted requests | A reviewer with the explicit view capability may see only requests in the review scope granted to them. Return only applicant information needed for the assigned review. Applicant self-service remains limited to the authenticated requester's own requests; a proposed owner receives only the information needed for request-specific acceptance. |
+| View evidence | A separately explicit evidence-view capability is recommended because source material may contain sensitive personal or institutional information. Restrict it to the assigned request and approved purpose; do not expose raw evidence through general request-list or detail responses. |
+| Record verification outcomes | Only an authorized verifier may append a verification outcome and findings for an in-scope request. The verifier must not be the requester or proposed owner. Outcomes are `verified`, `not_verified`, or `inconclusive`; an inconclusive result cannot satisfy the approval gate. |
+| Request additional evidence | An authorized reviewer may request specific, policy-permitted information, with a reason and applicant response deadline under approved policy. Do not disclose another institution's existence, evidence, or identity. |
+| Return for correction | An authorized reviewer may return a request to the applicant only with a recorded reason and required correction. The requester may respond to their own request; only an authorized reviewer may assess the response and move it back into review. |
+| Approve or reject | Only an independently authorized final approver may record a final decision after required checks and conflict disposition. Approval requires successful verification and owner acceptance. Rejection requires a reason. The approver must differ from the verifier under the recommended two-person rule and must not be the requester or proposed owner. Neither decision creates membership or activates an institution. |
+| Withdraw | Only the authenticated requester may withdraw their own unprovisioned, nonterminal request. A reviewer or operator must not impersonate the requester or withdraw on their behalf. Withdrawal is terminal; after provisioning, institution lifecycle rules apply. |
+| Expire | Expiry may occur only under an approved deadline and notice policy while an applicant action is outstanding. Recommend a policy-driven system transition rather than discretionary reviewer action; any authorized administrative correction must preserve the original expiry event and record its reason. |
+| Resubmit | A withdrawn, expired, or rejected request remains terminal. A subsequent application uses a new request ID and repeats required review. Any allowed link to prior requests must be privacy-safe and policy-authorized; no reviewer may silently reactivate a terminal request. |
+| Reopen or correct a completed decision | Do not reopen terminal `rejected`, `withdrawn`, `expired`, or `provisioned` requests under the proposed state contract. Correcting a recorded decision requires a separately authorized, attributable superseding event that retains the original and states the reason; it does not silently rewrite history or change terminal status. A reconsideration requires a new request ID and review, unless the product owner explicitly approves a different policy. An `approved` request may return to review before provisioning only through the defined transition and recorded reason. |
+
+The requester and proposed owner must not view reviewer-only notes, internal
+security signals, raw evidence, or other applicants' records. Reviewer access
+to applicant data and evidence must be purpose-limited, least-privileged, and
+audited. Record applicant/evidence reads with the reviewer identity, action
+and scope, timestamp, purpose, outcome, request identifier, and relevant
+decision identifier. Do not log raw evidence or treat a reviewer permission
+as cross-tenant access to institution data or a general support grant.
+
+Every review or decision event should record the acting reviewer identity,
+action, outcome, timestamp, reason or justification, request identifier, and
+the relevant verification or decision identifier. Keep verification and final
+approval as separate attributable records, including distinct actor and
+timestamp fields; preserve superseded decisions and correction history. Deny
+unauthorized reads and changes server-side, do not allow clients to supply or
+overwrite actor, outcome history, or decision identifiers, and protect audit
+records from ordinary reviewer mutation or deletion. Define audit readers,
+retention, integrity protection, and emergency access before implementation.
+Any exception to separation of duties must be narrowly defined and approved
+in policy before implementation, with a recorded rationale and independent
+post-action review; no exception is inferred from staff, superuser, support,
+or institution-admin status.
 
 ### Applicant visibility and notifications
 
@@ -334,7 +387,7 @@ approval is required before implementation.
 | Creator eligibility | Any authenticated account is simplest but increases abuse and low-quality requests; eligibility limited to a narrower verified representative pool may reduce abuse but excludes some legitimate institutions and requires policy/support. | Require an authenticated active account to submit; decide any additional eligibility before launch. The request itself grants no membership or tenant access. | Which persons/entities may request; whether email/account verification is required and how it is established. |
 | Institution and representative verification | Self-attestation is low-friction but weak against impersonation; human verification can assess context but costs time and consistency; automated/third-party checks may scale but add coverage, accuracy, privacy, and vendor risks. | Require an explicit verification decision before provisioning, but do not prescribe evidence types, providers, thresholds, or exceptions in architecture. | Acceptable evidence sources, required identity/authority checks, alternate paths, exception handling, verifier qualifications, and evidence access/retention. |
 | Initial owner selection and acceptance | Automatically assigning the creator is simple but assumes authority and consent; nominating a separate owner adds a step but makes the accountable party explicit. | Require a named, eligible active-account owner and their affirmative institution-specific acceptance, distinct from request submission. Never infer ownership from `institution_admin`; retain one membership role. | Owner eligibility and identity-assurance method; acceptance channel and expiry; whether one or multiple initial owners are required. The final-owner invariant requires at least one available owner, not a two-owner minimum. |
-| Platform review and separation of duties | A single reviewer is simpler but concentrates evidence review and approval; distinct verifier and approver improve independent review but require staffing and can add delay. | Recommend a narrowly scoped, explicitly authorized reviewer capability; neither requester nor proposed owner may verify or finally approve, and the final approver should differ from the verifier. These are Proposed controls, not existing roles or privileges. | Who may grant review capability; eligible reviewer population; whether the two-person rule is mandatory, exception handling, escalation, emergency access, and operational staffing. |
+| Platform review and separation of duties | A single reviewer is simpler but concentrates evidence review and approval; distinct verifier and approver improve independent review but require staffing and can add delay. | Recommend an explicit platform-only permission, default-deny checks, no creator/proposed-owner review or approval, and a distinct verifier and approver; define action-level limits and immutable decision history under Proposed decision [PLAT-02](./decisions/TENANT_AND_AUTH_DECISIONS.md#plat-02--provisioning-review-authority-and-separation-of-duties--proposed). These are recommendations, not existing roles or privileges. | Who may grant review capability; eligible reviewer population; whether the two-person rule is mandatory, exception handling, escalation, emergency access, evidence-view scope, audit policy, and operational staffing. |
 | Request states, withdrawal, and expiry | A small status set is simpler but can hide required work; explicit workflow states improve attribution but add transitions and operational controls. | Use the Proposed state and transition contract above; requester withdrawal is terminal before provisioning, and expiry applies only to defined outstanding actions after notice. Terminal resubmission creates a new request and repeats review. | Acceptable states, decision/review SLAs, information-response and owner-challenge deadlines, notice/grace periods, approval-to-provisioning lifetime, resubmission eligibility/limits, and whether an expired request can ever be re-opened. |
 | Verification evidence and outcomes | Self-attestation minimizes collection but is weak; collected evidence can improve decisions but introduces privacy, security, access, and retention risks. | Record distinct verified, not-verified, or inconclusive findings and non-sensitive evidence references; collect only evidence approved for a defined criterion. Do not prescribe sources, require verified email, or retain documents by default. | Evidence rubric, accepted sources, alternate paths, thresholds, exceptions, secure evidence store/access, retention/deletion, and verifier qualifications. |
 | Initial owner acceptance | Treating submission as consent is simple but assigns authority without the proposed owner's assent; request-bound acceptance makes consent attributable but needs identity assurance and challenge controls. | Require explicit request-specific acceptance after successful initial verification and before final approval; owner change invalidates prior acceptance. Recheck that the accepted owner account is active at provisioning. Acceptance grants no membership or tenant access. | Owner eligibility, identity assurance, delivery channel, challenge security/expiry, decline and replacement behavior, whether multiple initial owners are allowed, and handling if the accepted account becomes inactive before provisioning. |

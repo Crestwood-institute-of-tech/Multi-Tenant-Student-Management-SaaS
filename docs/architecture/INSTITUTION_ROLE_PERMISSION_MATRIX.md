@@ -394,7 +394,13 @@ PostgreSQL validation.
    in `Membership.Role`. Institution administration never confers
    cross-tenant support access. Define a separate, time-bounded, purpose-bound,
    audited platform access mechanism before support tooling.
-10. **Unimplemented domains:** the matrix is prospective. Admissions, academic,
+10. **Provisioning review:** reviewer and verifier authority is platform-level,
+    not an institution membership permission. No membership role,
+    `is_staff`, `is_superuser`, or general support capability grants it.
+    Define and approve the separate default-deny permission and its action
+    boundaries under [PLAT-02](./decisions/TENANT_AND_AUTH_DECISIONS.md#plat-02--provisioning-review-authority-and-separation-of-duties--proposed)
+    before reviewer APIs; this institution matrix does not grant those powers.
+11. **Unimplemented domains:** the matrix is prospective. Admissions, academic,
     enrolment, attendance, assessment, results, finance, reports, and
     communication APIs are not implemented; no matrix row should be described
     as a shipped permission.
@@ -416,6 +422,8 @@ must review and explicitly decide:
 - The institution-level audit reader, retention, redaction, and export policy.
 - Whether and how platform support access is authorized separately from
   institution roles.
+- Approve the separate platform reviewer permission and decision safeguards
+  under PLAT-02 before any provisioning reviewer endpoint is authorized.
 
 Until approved, use default deny: `CONDITIONAL` and `DEFERRED` cells do not
 grant access, and no role is inherited across institutions or operations.

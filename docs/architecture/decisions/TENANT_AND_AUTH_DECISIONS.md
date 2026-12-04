@@ -238,6 +238,9 @@ separation, verification outcomes, owner-acceptance sequence, withdrawal and
 expiry behavior, conflict review, audit events, transaction boundary, and
 applicant visibility are defined in
 [`INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md`](../INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md).
+The separate platform-only reviewer permission and action-level authorization
+are proposed under [PLAT-02](#plat-02--provisioning-review-authority-and-separation-of-duties--proposed);
+approval of INS-01 alone does not grant reviewer authority.
 These details remain recommendations under this Proposed decision; they do
 not add reviewer privileges or workflow behavior to the current request API.
 **Reasoning.** This preserves the current status contract and separates
@@ -983,6 +986,111 @@ production support access. Superuser accounts remain tightly limited to
 bootstrap/operations and are not an application authorization shortcut.
 **Related tests.** `MA-08`, `OP-04`, `OP-08`.
 
+### PLAT-02 — Provisioning review authority and separation of duties — Proposed
+
+**Problem.** Define who may access applicant information and record review,
+verification, and final decisions for institution provisioning requests without
+confusing platform authority with institution membership or general platform
+support access.
+
+**Alternatives.**
+- **Use institution administrators or owners.** This reuses existing
+  institution roles, but those roles are institution-scoped, may overlap with
+  the requester or proposed owner, and do not provide independent platform
+  oversight. Reject as an authorization source.
+- **Use Django `is_staff`, `is_superuser`, or admin access.** This is easy to
+  wire into Django operations but grants broader or unrelated access and does
+  not express request-review scope or separation of duties. Reject as an
+  implicit grant.
+- **Add a platform-only provisioning permission, optionally grouped by a
+  separately governed platform role.** This permits narrowly scoped,
+  default-deny action checks while leaving the assignment model and eligible
+  reviewer population to policy. This is the recommended direction.
+
+**Recommended default.** Require an authenticated platform actor with an
+explicit, server-checked permission for each provisioning-review action.
+Prefer action-specific capabilities (view requests, view evidence, verify,
+request information, return for correction, and decide) over one broad
+administrator bypass. A dedicated platform role may group capabilities only
+if separately approved; neither a role name nor possession of a global Django
+flag is sufficient without the relevant permission. Revalidate authorization
+on every operation and deny if authorization cannot be established.
+
+Recommend that the requester and proposed initial owner cannot review,
+verify, or finally approve their request. Require the final approver to differ
+from the verifier and record these as separate immutable decision events.
+Conflicts of interest must be disclosed and dispositioned before a request is
+ready for decision. Any exception must be narrowly defined and approved
+before implementation, have a recorded reason, preserve attribution, and
+receive independent post-action review; no emergency or staffing exception is
+implied by staff, superuser, support, or institution-admin status.
+
+**Action boundaries.** Only authorized reviewers may view assigned submitted
+requests and the minimum applicant data needed for review. Access to source
+evidence should require a separate explicit capability and remain request-
+scoped. An authorized verifier records `verified`, `not_verified`, or
+`inconclusive`; an inconclusive outcome cannot support approval. Authorized
+reviewers may request policy-permitted additional evidence or return a
+request for correction with a reason and approved deadline. Only a distinct
+final approver may approve or reject after required verification, owner
+acceptance, and conflict disposition; approval provisions no tenant by itself
+and does not activate an institution. Only the requester may withdraw their
+own unprovisioned, nonterminal request. Expiry should be policy-driven and
+limited to approved outstanding-action deadlines. Terminal withdrawal,
+expiry, and rejection require a new request ID for resubmission; a reviewer
+must not silently reactivate them. Do not reopen terminal rejected, withdrawn,
+expired, or provisioned requests under the proposed state contract. Correcting
+a completed decision requires a separately authorized append-only superseding
+event, retains the original, states a reason, and does not silently change the
+terminal state. Reconsideration uses a new request ID unless the project owner
+explicitly approves another policy. An approved, not-yet-provisioned request
+may return to review through its defined transition, with a recorded reason.
+
+**Audit and privacy implications.** Each review/decision record must attribute
+the acting reviewer, action, outcome, timestamp, reason or justification,
+request identifier, and relevant verification/decision identifiers.
+Verification and approval records must remain distinct, with their own actors
+and timestamps. Preserve prior decisions; deny unauthorized reads and
+mutations, do not accept client-supplied actor or decision history, and
+separate reviewer-only notes and evidence from applicant-visible responses.
+Record applicant/evidence reads with reviewer identity, action and scope,
+timestamp, purpose, outcome, request identifier, and relevant decision
+identifier. Limit applicant-information access to the authorized request and
+purpose.
+Audit-reader authorization, retention, integrity protections, emergency
+access, evidence access/retention, and the precise applicant data visible to
+reviewers remain policy decisions.
+
+**Reasoning.** A separate platform permission avoids treating tenant
+administration or Django operational flags as application review authority.
+Action-level grants and independent decision records limit both applicant-data
+exposure and unilateral changes to provisioning outcomes.
+
+**Related decisions.** `INS-01` defines the proposed request/provisioning
+lifecycle; `PLAT-01` addresses general platform support access and does not
+grant this provisioning-review permission. `OWN-01` to `OWN-04` remain
+separate ownership safeguards.
+
+**Consequences.** This is a proposed authorization contract, not an existing
+platform role, permission, API, or reviewer capability. The permission
+assignment and revocation authority, eligible reviewer population, role
+grouping, action-specific grants, mandatory verifier/approver separation,
+conflict exceptions, emergency process, evidence and applicant-data scope,
+audit policy, correction grounds, and any exception to terminality require
+explicit project-owner approval before reviewer API implementation.
+
+**Related tests.** No current tests cover reviewer authorization or decisions.
+Before implementation, add focused cases for default-deny access, creator and
+proposed-owner exclusion, verifier/approver separation, request/evidence scope,
+decision attribution, and protected correction history.
+
+**Related documentation.**
+[`INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md`](../INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md)
+defines the proposed workflow and action boundaries;
+[`MULTI_TENANCY.md`](../MULTI_TENANCY.md) and
+[`INSTITUTION_ROLE_PERMISSION_MATRIX.md`](../INSTITUTION_ROLE_PERMISSION_MATRIX.md)
+preserve the distinction from tenant membership authorization.
+
 ## Deferred decisions
 
 These are explicit **Deferred** items, not permission to implement an
@@ -1108,7 +1216,11 @@ they become implementation acceptance criteria.
    [`INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md`](../INSTITUTION_OWNERSHIP_AND_LIFECYCLE.md).
 9. Platform support access is not standing cross-tenant authority; grants are
    scoped, time-bounded, purpose-bound, and audited.
-10. Every security-sensitive path has positive and negative regression tests;
+10. Provisioning review is a separate platform capability under Proposed
+    decision PLAT-02; institution membership, `is_staff`, `is_superuser`, and
+    general support access grant no review permission. Reviewer access and
+    decision changes are default-deny and attributable.
+11. Every security-sensitive path has positive and negative regression tests;
     PostgreSQL is required for locking, constraint, and concurrency claims.
 
 ## Authentication and tenant request flow
@@ -1161,9 +1273,16 @@ Implementation dependencies after approval:
 3. Implement tenant resolution and authorization only after the role/action
    matrix and response concealment contract are approved; run tenant and
    concurrency tests against PostgreSQL CI.
-4. Do not ship tenant-scoped domain APIs, admin paths, exports, or background
-   jobs until their authorization and isolation cases are enforceable in CI.
-5. Treat every choice marked Deferred as out of initial scope until a new
+4. Before reviewer APIs, obtain explicit project-owner approval of INS-01 and
+   PLAT-02, including the reviewer permission and assignment authority,
+   action-level access, creator/owner exclusions, verifier/approver
+   separation, conflict and emergency exceptions, expiry/resubmission and
+   reopen policy, applicant/evidence visibility, and audit attribution,
+   integrity, readers, and retention.
+5. Do not ship tenant-scoped domain APIs, admin paths, exports, reviewer APIs,
+   or background jobs until their authorization and isolation cases are
+   enforceable in CI.
+6. Treat every choice marked Deferred as out of initial scope until a new
    reviewed decision changes its status.
 
 ### Questions requiring project-owner input
@@ -1182,6 +1301,9 @@ Implementation dependencies after approval:
 - Are the five implemented non-owner role names sufficient, and which specific
   routine administration operations should be shared with `owner` versus
   `institution_admin`?
+- Who may receive and revoke the PLAT-02 provisioning-review permission, which
+  actions and applicant/evidence data may each reviewer access, and what
+  conflict, separation-of-duties, correction, and emergency exceptions apply?
 - Which platform governance roles may approve/execute the recommended
   workflows, and what emergency-review deadline and evidence standard apply?
 - Which database writers are permitted; can the recommended PostgreSQL
